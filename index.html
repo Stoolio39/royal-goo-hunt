@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#3a0d12">
+<title>Royal Goo Hunt</title>
+<meta name="claude:search" content="A cartoon shooting-gallery game set in a palace throne room. Winged cartoon cricketers fly in through an archway and the player taps or clicks to splat them with brown goo, which rains down onto a seated queen and her throne. Cricket balls also fly in and must not be hit. A rousing Celtic-style anthem with drums plays in the background. A light-gun style arcade game with crowns as lives, combos and levels.">
+
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;
+  user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+canvas{display:block;width:100vw;height:100vh;height:100dvh;cursor:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+// ================= helpers =================
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+let W, H, DPR, U;
+const rand = (a, b) => a + Math.random() * (b - a);
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const pick = a => a[(Math.random() * a.length) | 0];
+function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function rr(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
+function ell(g, x, y, rx, ry, rot = 0) { g.beginPath(); g.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2); g.fill(); }
+function circ(g, x, y, r) { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); }
+const FONT = s => `bold ${s}px Georgia, 'Times New Roman', serif`;
+const GOO = ['#5b3a1a', '#6b4423', '#4a2e12', '#7a5030', '#553515'];
+
+// ================= audio =================
+let AC = null, muted = false;
+function audioInit() {
+  if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} }
+  if (AC && AC.state === 'suspended') AC.resume();
+}
+function tone(f0, f1, dur, type, vol, delay = 0) {
+  if (!AC || muted) return;
+  const t = AC.currentTime + delay, o = AC.createOscillator(), g = AC.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(f1, 1), t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g).connect(AC.destination); o.start(t); o.stop(t + dur + 0.02);
+}
+function noise(dur, vol, fc0, fc1) {
+  if (!AC || muted) return;
+  const t = AC.currentTime, n = Math.floor(AC.sampleRate * dur), b = AC.createBuffer(1, n, AC.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+  const s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain();
+  s.buffer = b; f.type = 'lowpass'; f.frequency.setValueAtTime(fc0, t); f.frequency.exponentialRampToValueAtTime(fc1, t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  s.connect(f).connect(g).connect(AC.destination); s.start(t);
+}
+const sfx = {
+  shoot() { noise(0.18, 0.5, 1600, 150); tone(200, 55, 0.16, 'sine', 0.35); },
+  splat() { noise(0.35, 0.7, 900, 100); tone(150, 40, 0.3, 'triangle', 0.4); },
+  plop() { tone(rand(380, 520), 120, 0.09, 'sine', 0.15); },
+  tock() { tone(1000, 600, 0.05, 'square', 0.3); },
+  buzz() { tone(110, 95, 0.45, 'sawtooth', 0.25, 0.05); },
+  whoosh() { noise(0.45, 0.3, 300, 2500); },
+  empty() { tone(320, 300, 0.04, 'square', 0.1); },
+  reload() { tone(600, 900, 0.08, 'triangle', 0.15); tone(900, 1200, 0.08, 'triangle', 0.15, 0.09); },
+  level() { [523, 659, 784, 1047].forEach((f, i) => tone(f, f, 0.14, 'square', 0.12, i * 0.1)); },
+  over() { [392, 330, 262, 196].forEach((f, i) => tone(f, f * 0.98, 0.3, 'triangle', 0.25, i * 0.25)); },
+};
+
+// ================= music: original rousing Celtic-style anthem (D major) =================
+const MEL = [
+  [[62,1],[66,1],[69,1.5],[71,.5]], [[69,1],[66,1],[62,2]], [[67,1],[69,1],[71,1],[74,1]], [[73,1],[71,.5],[69,.5],[69,2]],
+  [[71,1],[69,1],[66,1],[69,1]], [[67,1],[66,1],[64,2]], [[66,1],[69,1],[74,1.5],[73,.5]], [[71,1],[73,1],[74,2]],
+  [[78,1.5],[76,.5],[74,1],[71,1]], [[69,1],[74,1],[76,2]], [[78,1],[79,1],[78,1],[76,1]], [[74,1],[71,1],[69,2]],
+  [[71,1],[74,1],[69,1],[66,1]], [[67,1],[71,1],[76,2]], [[74,1],[73,.5],[71,.5],[69,1],[73,1]], [[74,4]],
+];
+const CH = ['D','D','G','A','Bm','Em','D','D','D','A','G','D','Bm','Em','A','D'];
+const CHN = { D: [38, [62, 66, 69]], G: [43, [62, 67, 71]], A: [45, [61, 64, 69]], Bm: [47, [62, 66, 71]], Em: [40, [59, 64, 67]] };
+const STEPS = 128, mev = [];
+{ let b = 0; for (const bar of MEL) for (const [n, d] of bar) { mev[Math.round(b * 2)] = [n, d]; b += d; } }
+const mhz = m => 440 * Math.pow(2, (m - 69) / 12);
+let mGain = null, padF = null, mNext = 0, mStep = 0, mOn = false;
+function musicStart() {
+  if (!AC || mOn) return;
+  mGain = AC.createGain(); mGain.gain.value = 0; mGain.connect(AC.destination);
+  padF = AC.createBiquadFilter(); padF.type = 'lowpass'; padF.frequency.value = 900; padF.connect(mGain);
+  mOn = true; mNext = AC.currentTime + 0.1; mStep = 0;
+}
+function mVoice(f, t, dur, type, vol, att, vib, dest) {
+  const o = AC.createOscillator(), g = AC.createGain(); o.type = type; o.frequency.value = f;
+  if (vib) { const l = AC.createOscillator(), lg = AC.createGain(); l.frequency.value = 5.5; lg.gain.value = f * 0.006;
+    l.connect(lg).connect(o.frequency); l.start(t); l.stop(t + dur + 0.1); }
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + att);
+  g.gain.setValueAtTime(vol, t + Math.max(att, dur * 0.7)); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(dest || mGain); o.start(t); o.stop(t + dur + 0.05);
+}
+function drum(t, vol) {
+  const o = AC.createOscillator(), g = AC.createGain(); o.type = 'sine';
+  o.frequency.setValueAtTime(150, t); o.frequency.exponentialRampToValueAtTime(55, t + 0.15);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+  o.connect(g).connect(mGain); o.start(t); o.stop(t + 0.25);
+}
+function musicTick() {
+  if (!mOn) return;
+  mGain.gain.setTargetAtTime(muted ? 0 : state === 'play' ? 0.45 : 0.3, AC.currentTime, 0.1);
+  const st = 60 / Math.min(132, 100 + (level - 1) * 4) / 2; // eighth-note length; speeds up with level
+  if (mNext < AC.currentTime - 0.2) mNext = AC.currentTime + 0.05; // resync after tab was hidden
+  while (mNext < AC.currentTime + 0.25) {
+    const s = mStep % STEPS, t = mNext, ev = mev[s], ch = CHN[CH[(s / 8) | 0]];
+    if (ev) { const d = ev[1] * 2 * st; mVoice(mhz(ev[0]), t, d * 0.95, 'triangle', 0.16, 0.03, 1); mVoice(mhz(ev[0] + 12), t, d * 0.9, 'sine', 0.035, 0.03, 1); }
+    if (s % 8 === 0) { mVoice(mhz(ch[0]), t, st * 4 * 0.95, 'sine', 0.16, 0.03); mVoice(mhz(ch[0] + 12), t, st * 4 * 0.95, 'sine', 0.05, 0.03);
+      for (const n of ch[1]) mVoice(mhz(n - 12), t, st * 8, 'sawtooth', 0.025, 0.3, 0, padF); }
+    if (s % 8 === 4) { mVoice(mhz(ch[0] + 7), t, st * 4 * 0.9, 'sine', 0.1, 0.03); mVoice(mhz(ch[0] + 19), t, st * 4 * 0.9, 'sine', 0.04, 0.03); }
+    const b = s % 8; // bodhran
+    if (b === 0 || b === 4) drum(t, 0.35); else if (b % 2 === 0) drum(t, 0.15); else if (b === 3 || b === 7) drum(t, 0.08);
+    mNext += st; mStep++;
+  }
+}
+
+// ================= layout & static art =================
+const L = {};
+let bg, qc, qg, qPts = [], splats = [];
+
+function layout() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  U = Math.min(W, H) / 100;
+  L.archW = Math.min(W * 0.72, H * 0.95);
+  L.archX = W / 2 - L.archW / 2; L.archTop = H * 0.05; L.archBot = H * 0.56;
+  L.hz = L.archTop + (L.archBot - L.archTop) * 0.62;
+  L.qh = Math.min(H * 0.40, W * 0.95 / 1.25); L.qw = L.qh * 1.25;
+  L.qx0 = W / 2 - L.qw / 2; L.qy0 = H - L.qh;
+  buildBG(); buildQueen();
+}
+
+function buildBG() {
+  bg = document.createElement('canvas'); bg.width = cv.width; bg.height = cv.height;
+  const g = bg.getContext('2d'); g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const ax = L.archX, aw = L.archW, at = L.archTop, ab = L.archBot, hz = L.hz;
+  // wall
+  let gr = g.createLinearGradient(0, 0, 0, H); gr.addColorStop(0, '#6a1420'); gr.addColorStop(1, '#2a060a');
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  g.fillStyle = 'rgba(255,210,120,0.07)';
+  const st = 9 * U;
+  for (let y = 0; y < ab + st; y += st) for (let x = ((y / st) % 2) * st / 2; x < W + st; x += st) {
+    g.beginPath(); g.moveTo(x, y - st * 0.3); g.lineTo(x + st * 0.18, y); g.lineTo(x, y + st * 0.3); g.lineTo(x - st * 0.18, y); g.fill();
+  }
+  // floor
+  gr = g.createLinearGradient(0, ab, 0, H); gr.addColorStop(0, '#3e2c22'); gr.addColorStop(1, '#140c08');
+  g.fillStyle = gr; g.fillRect(0, ab, W, H - ab);
+  g.strokeStyle = 'rgba(255,230,190,0.08)'; g.lineWidth = 1;
+  for (let i = -12; i <= 12; i++) { g.beginPath(); g.moveTo(W / 2 + i * W * 0.02, ab); g.lineTo(W / 2 + i * W * 0.22, H); g.stroke(); }
+  for (let k = 0, y = ab; y < H; k++, y += 4 + k * k * 0.9 * U / 3) { g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); }
+  // carpet
+  g.fillStyle = '#9c1026'; g.beginPath(); g.moveTo(W / 2 - aw * 0.12, ab); g.lineTo(W / 2 + aw * 0.12, ab);
+  g.lineTo(W / 2 + L.qw * 0.55, H); g.lineTo(W / 2 - L.qw * 0.55, H); g.closePath(); g.fill();
+  g.strokeStyle = '#e0b030'; g.lineWidth = Math.max(2, U * 0.6); g.stroke();
+  // arch opening
+  const archPath = () => { g.beginPath(); g.moveTo(ax, ab); g.lineTo(ax, at + aw * 0.3);
+    g.quadraticCurveTo(ax, at, ax + aw / 2, at); g.quadraticCurveTo(ax + aw, at, ax + aw, at + aw * 0.3); g.lineTo(ax + aw, ab); g.closePath(); };
+  g.save(); archPath(); g.clip();
+  gr = g.createLinearGradient(0, at, 0, hz); gr.addColorStop(0, '#5aa8f0'); gr.addColorStop(1, '#dff1ff');
+  g.fillStyle = gr; g.fillRect(ax, at, aw, hz - at);
+  g.fillStyle = 'rgba(255,255,255,0.9)';
+  const cr = rng(7);
+  for (let i = 0; i < 6; i++) { const cx = ax + cr() * aw, cy = at + (0.15 + cr() * 0.5) * (hz - at), s = (2 + cr() * 3) * U;
+    for (let j = 0; j < 4; j++) circ(g, cx + (j - 1.5) * s * 0.8, cy + (j % 2 ? -s * 0.3 : 0), s * (0.7 + cr() * 0.4)); }
+  // trees + pavilion
+  g.fillStyle = '#2f5d2a';
+  for (let x = ax; x < ax + aw; x += U * 2.2) circ(g, x, hz - U * 0.6, U * (1.4 + cr() * 1.2));
+  const px = ax + aw * 0.12, pw = aw * 0.22, ph = (hz - at) * 0.14;
+  g.fillStyle = '#f2e6cf'; g.fillRect(px, hz - ph, pw, ph);
+  g.fillStyle = '#a33a2a'; g.beginPath(); g.moveTo(px - U, hz - ph); g.lineTo(px + pw / 2, hz - ph * 1.7); g.lineTo(px + pw + U, hz - ph); g.fill();
+  g.fillStyle = '#6b4a2a'; for (let i = 0; i < 5; i++) g.fillRect(px + pw * (0.1 + i * 0.18), hz - ph * 0.7, pw * 0.08, ph * 0.5);
+  // field with mowing stripes
+  for (let i = 0; i < 12; i++) {
+    const y0 = hz + (ab - hz) * Math.pow(i / 12, 1.6), y1 = hz + (ab - hz) * Math.pow((i + 1) / 12, 1.6);
+    g.fillStyle = i % 2 ? '#4f9a3a' : '#5cae45'; g.fillRect(ax, y0, aw, y1 - y0 + 1);
+  }
+  // pitch
+  g.fillStyle = '#d8c48e'; g.beginPath(); g.moveTo(W / 2 - aw * 0.015, hz + 1); g.lineTo(W / 2 + aw * 0.015, hz + 1);
+  g.lineTo(W / 2 + aw * 0.07, ab); g.lineTo(W / 2 - aw * 0.07, ab); g.fill();
+  g.fillStyle = '#fff'; for (let i = -1; i <= 1; i++) g.fillRect(W / 2 + i * U * 0.35 - 0.5, hz - U * 0.9, Math.max(1, U * 0.15), U * 1.1);
+  g.restore();
+  // arch frame
+  archPath(); g.strokeStyle = '#d4a52a'; g.lineWidth = U * 1.4; g.stroke();
+  g.strokeStyle = '#7a5410'; g.lineWidth = U * 0.4; g.stroke();
+  // columns
+  for (const cx of [ax - U * 4, ax + aw + U * 4]) {
+    gr = g.createLinearGradient(cx - U * 2.5, 0, cx + U * 2.5, 0); gr.addColorStop(0, '#bfb39a'); gr.addColorStop(0.5, '#fff8e8'); gr.addColorStop(1, '#a89c84');
+    g.fillStyle = gr; g.fillRect(cx - U * 2.5, at + U * 3, U * 5, ab - at - U * 3);
+    g.fillStyle = '#e0b030'; g.fillRect(cx - U * 3.5, at + U * 2, U * 7, U * 2); g.fillRect(cx - U * 3.5, ab - U * 2, U * 7, U * 2);
+  }
+  // curtains
+  for (const side of [-1, 1]) {
+    const x0 = side < 0 ? ax - U * 2 : ax + aw + U * 2;
+    gr = g.createLinearGradient(x0 - side * aw * 0.25, 0, x0, 0); gr.addColorStop(0, '#5c0614'); gr.addColorStop(0.5, '#b3122c'); gr.addColorStop(1, '#6a0818');
+    g.fillStyle = gr; g.beginPath(); g.moveTo(x0, at - U * 3);
+    g.lineTo(x0 - side * aw * 0.28, at - U * 3);
+    g.quadraticCurveTo(x0 - side * aw * 0.12, at + aw * 0.15, x0 - side * aw * 0.02, (at + ab) * 0.55);
+    g.lineTo(x0 + side * U * 2, (at + ab) * 0.55); g.closePath(); g.fill();
+    g.fillStyle = '#e0b030'; circ(g, x0 - side * aw * 0.02, (at + ab) * 0.55, U * 1.2);
+  }
+  g.fillStyle = '#8a0c20'; g.fillRect(0, 0, W, at - U * 2); g.fillStyle = '#e0b030'; g.fillRect(0, at - U * 2.5, W, U * 0.8);
+}
+
+// --------- Queen & throne (drawn once into an offscreen canvas, goo is painted onto it) ---------
+function buildQueen() {
+  qc = document.createElement('canvas'); qc.width = Math.ceil(L.qw * DPR); qc.height = Math.ceil(L.qh * DPR);
+  qg = qc.getContext('2d');
+  const q = L.qh / 100;
+  qg.setTransform(DPR * q, 0, 0, DPR * q, DPR * L.qw / 2, 0);
+  drawThroneQueen(qg);
+  // sample opaque points for goo targets
+  qPts = [];
+  const id = qg.getImageData(0, 0, qc.width, qc.height).data, step = Math.max(3, Math.floor(qc.width / 70));
+  for (let y = 0; y < qc.height; y += step) for (let x = 0; x < qc.width; x += step)
+    if (id[(y * qc.width + x) * 4 + 3] > 200) qPts.push([x / DPR, y / DPR]);
+  qg.setTransform(DPR, 0, 0, DPR, 0, 0);
+  for (const s of splats) paintSplat(s);
+}
+
+function drawThroneQueen(g) {
+  const gold = (y0, y1) => { const r = g.createLinearGradient(0, y0, 0, y1); r.addColorStop(0, '#fff2a8'); r.addColorStop(0.45, '#e2b236'); r.addColorStop(1, '#8a6010'); return r; };
+  g.lineJoin = 'round'; g.strokeStyle = '#6b4a0a'; g.lineWidth = 0.8;
+  // throne back
+  g.fillStyle = gold(4, 100);
+  g.beginPath(); g.moveTo(-34, 100); g.lineTo(-34, 26); g.quadraticCurveTo(-34, 6, 0, 6); g.quadraticCurveTo(34, 6, 34, 26); g.lineTo(34, 100); g.closePath(); g.fill(); g.stroke();
+  g.fillStyle = gold(0, 8); g.beginPath(); g.moveTo(-7, 8); g.lineTo(-7, 2); g.lineTo(-3.5, 5); g.lineTo(0, 0.5); g.lineTo(3.5, 5); g.lineTo(7, 2); g.lineTo(7, 8); g.closePath(); g.fill(); g.stroke();
+  const vg = g.createLinearGradient(-28, 0, 28, 0); vg.addColorStop(0, '#5a0712'); vg.addColorStop(0.5, '#b01228'); vg.addColorStop(1, '#5a0712');
+  g.fillStyle = vg; g.beginPath(); g.moveTo(-28, 72); g.lineTo(-28, 28); g.quadraticCurveTo(-28, 12, 0, 12); g.quadraticCurveTo(28, 12, 28, 28); g.lineTo(28, 72); g.closePath(); g.fill();
+  g.fillStyle = '#f2c94c';
+  for (let yy = 22, row = 0; yy < 70; yy += 7, row++) for (let xx = -24 + (row % 2) * 3.5; xx <= 24; xx += 7) { if (yy < 30 && Math.abs(xx) > 17) continue; circ(g, xx, yy, 0.7); }
+  // legs, seat, arms
+  g.fillStyle = gold(80, 100); g.fillRect(-37, 82, 8, 18); g.fillRect(29, 82, 8, 18);
+  g.fillStyle = gold(68, 84); rr(g, -39, 70, 78, 13, 2); g.fill(); g.stroke();
+  g.fillStyle = '#b01228'; rr(g, -31, 66, 62, 6, 3); g.fill();
+  g.fillStyle = gold(56, 72); g.fillRect(-42, 62, 5, 10); g.fillRect(37, 62, 5, 10);
+  rr(g, -46, 55, 18, 8, 3); g.fill(); g.stroke(); rr(g, 28, 55, 18, 8, 3); g.fill(); g.stroke();
+  g.beginPath(); g.arc(-46, 59, 5, 0, 7); g.fill(); g.stroke(); g.beginPath(); g.arc(46, 59, 5, 0, 7); g.fill(); g.stroke();
+  g.fillStyle = '#c0392b'; circ(g, -46, 59, 1.6); g.fillStyle = '#1e8449'; circ(g, 46, 59, 1.6);
+
+  // ---- the monarch ----
+  const skin = '#f1cdb3', hair = '#e9e6e1';
+  g.fillStyle = hair;
+  for (const [x, y, r] of [[-9, 22, 5], [9, 22, 5], [-10, 28, 4.5], [10, 28, 4.5], [-7, 16, 5], [7, 16, 5], [0, 14, 6]]) circ(g, x, y, r);
+  g.fillStyle = '#e8c4a8'; g.fillRect(-9, 84, 5, 8); g.fillRect(4, 84, 5, 8);
+  g.fillStyle = '#1d1d1d'; ell(g, -6.5, 93, 4.5, 2.2); ell(g, 6.5, 93, 4.5, 2.2);
+  const dg = g.createLinearGradient(-20, 0, 20, 0); dg.addColorStop(0, '#6f9cc8'); dg.addColorStop(0.5, '#acd0f2'); dg.addColorStop(1, '#6f9cc8');
+  g.fillStyle = dg;
+  g.beginPath(); g.moveTo(-17, 62); g.lineTo(17, 62); g.lineTo(20, 86); g.quadraticCurveTo(0, 89, -20, 86); g.closePath(); g.fill();
+  g.beginPath(); g.moveTo(-6, 36); g.quadraticCurveTo(-16, 37, -16, 44); g.lineTo(-14, 66); g.lineTo(14, 66); g.lineTo(16, 44); g.quadraticCurveTo(16, 37, 6, 36); g.closePath(); g.fill();
+  g.strokeStyle = '#1f3f8f'; g.lineWidth = 3; g.beginPath(); g.moveTo(-12, 40); g.lineTo(13, 63); g.stroke();
+  g.fillStyle = '#ffd34d'; circ(g, 9.5, 59, 1.6);
+  g.fillStyle = dg;
+  g.beginPath(); g.moveTo(-16, 42); g.lineTo(-20, 57); g.lineTo(-8, 67); g.lineTo(-5, 63); g.lineTo(-13, 55); g.lineTo(-12, 44); g.closePath(); g.fill();
+  g.beginPath(); g.moveTo(16, 42); g.lineTo(20, 57); g.lineTo(8, 67); g.lineTo(5, 63); g.lineTo(13, 55); g.lineTo(12, 44); g.closePath(); g.fill();
+  // handbag
+  g.fillStyle = '#151515'; rr(g, -7, 62, 14, 10, 2); g.fill();
+  g.strokeStyle = '#151515'; g.lineWidth = 1.2; g.beginPath(); g.arc(0, 62, 4.5, Math.PI, 0); g.stroke();
+  g.fillStyle = '#e2b236'; g.fillRect(-1.2, 63, 2.4, 1.5);
+  g.fillStyle = '#fafafa'; ell(g, -6, 64.5, 3.2, 2.3, 0.4); ell(g, 6, 64.5, 3.2, 2.3, -0.4);
+  // neck + pearls + brooch
+  g.fillStyle = skin; g.fillRect(-3.5, 31, 7, 7);
+  for (let j = 0; j < 3; j++) { const r = 5.5 + j * 1.8;
+    for (let a = 0.12; a <= 0.88; a += 0.06) { const x = Math.cos(a * Math.PI) * r, y = 33 + Math.sin(a * Math.PI) * r * 0.75;
+      g.fillStyle = '#fffdf6'; circ(g, x, y, 0.75); g.fillStyle = 'rgba(0,0,0,0.15)'; circ(g, x + 0.25, y + 0.25, 0.3); } }
+  g.fillStyle = '#e2b236'; circ(g, -9, 45, 2); g.fillStyle = '#d6f0ff'; circ(g, -9, 45, 1.1);
+  // head
+  g.fillStyle = skin; ell(g, 0, 25, 8.3, 10);
+  ell(g, -8.2, 26, 1.6, 2.4); ell(g, 8.2, 26, 1.6, 2.4);
+  g.fillStyle = '#fffdf6'; circ(g, -8.4, 29, 1); circ(g, 8.4, 29, 1);
+  g.fillStyle = hair;
+  for (let x = -7; x <= 7; x += 2.8) circ(g, x, 17.5 - Math.cos(x / 7) * 0.5, 2.6);
+  // face
+  g.fillStyle = 'rgba(230,110,120,0.35)'; circ(g, -4.6, 29, 1.8); circ(g, 4.6, 29, 1.8);
+  g.fillStyle = '#2a2a3a'; ell(g, -3.1, 24.5, 0.85, 1.1); ell(g, 3.1, 24.5, 0.85, 1.1);
+  g.strokeStyle = '#9a9a9a'; g.lineWidth = 0.55;
+  g.beginPath(); g.arc(-3.1, 23.6, 1.8, 1.15 * Math.PI, 1.85 * Math.PI); g.stroke();
+  g.beginPath(); g.arc(3.1, 23.6, 1.8, 1.15 * Math.PI, 1.85 * Math.PI); g.stroke();
+  g.strokeStyle = '#c99a80'; g.beginPath(); g.moveTo(0, 25); g.quadraticCurveTo(0.9, 27.5, -0.4, 27.8); g.stroke();
+  g.strokeStyle = '#b03050'; g.lineWidth = 0.9; g.beginPath(); g.arc(0, 28.6, 2.6, 0.2 * Math.PI, 0.8 * Math.PI); g.stroke();
+  // crown
+  g.fillStyle = '#5b1a7a'; ell(g, 0, 10, 6.3, 4.5);
+  g.strokeStyle = '#e2b236'; g.lineWidth = 1.1;
+  g.beginPath(); g.moveTo(-6.8, 13); g.quadraticCurveTo(-6, 5, 0, 5); g.quadraticCurveTo(6, 5, 6.8, 13); g.stroke();
+  g.beginPath(); g.moveTo(0, 13); g.lineTo(0, 5); g.stroke();
+  g.fillStyle = '#e2b236'; g.fillRect(-0.6, 1.2, 1.2, 4); g.fillRect(-1.8, 2.2, 3.6, 1.1); circ(g, 0, 5, 1.1);
+  g.fillStyle = '#e2b236'; rr(g, -7.2, 12, 14.4, 3.4, 0.8); g.fill();
+  g.fillStyle = '#c0392b'; circ(g, 0, 13.7, 1); g.fillStyle = '#1e8449'; circ(g, -4, 13.7, 0.8); circ(g, 4, 13.7, 0.8);
+  g.fillStyle = '#2e5fd0'; circ(g, -6, 13.7, 0.5); circ(g, 6, 13.7, 0.5);
+  g.fillStyle = '#fff'; rr(g, -7.4, 15, 14.8, 1.7, 0.8); g.fill();
+  g.fillStyle = '#111'; for (let x = -6; x <= 6; x += 2.4) circ(g, x, 15.85, 0.3);
+  // corgi
+  g.fillStyle = '#d98a3d'; ell(g, -51, 91, 8, 6.5); ell(g, -45, 83, 4, 4.5);
+  g.beginPath(); g.moveTo(-48.5, 80); g.lineTo(-49, 73.5); g.lineTo(-45.5, 78.5); g.fill();
+  g.beginPath(); g.moveTo(-43.5, 79); g.lineTo(-41, 73.5); g.lineTo(-41.5, 80.5); g.fill();
+  g.fillStyle = '#fff'; ell(g, -45, 91, 4, 5.5); ell(g, -42.5, 85, 2.6, 1.8);
+  g.fillStyle = '#d98a3d'; ell(g, -55, 96.5, 3, 2); g.fillStyle = '#fff'; ell(g, -46, 97.5, 2.2, 1.5); ell(g, -42, 97.5, 2.2, 1.5);
+  g.fillStyle = '#111'; circ(g, -40.4, 84.6, 0.7); circ(g, -44.6, 82, 0.55); circ(g, -42, 82, 0.55);
+}
+
+// paint one goo splat onto the queen canvas (only where queen/throne pixels exist)
+function paintSplat(s) {
+  const g = qg, R = rng(s.seed), x = s.x * L.qw, y = s.y * L.qh, r = s.r * L.qh;
+  g.save(); g.globalCompositeOperation = 'source-atop';
+  const col = GOO[(R() * GOO.length) | 0];
+  g.fillStyle = col; ell(g, x, y, r, r * (0.7 + R() * 0.3), R() * 3);
+  const n = 6 + (R() * 5 | 0);
+  for (let i = 0; i < n; i++) { const a = R() * Math.PI * 2, d = r * (0.6 + R() * 0.9); circ(g, x + Math.cos(a) * d, y + Math.sin(a) * d * 0.8, r * (0.12 + R() * 0.32)); }
+  const nd = 1 + (R() * 3 | 0);
+  for (let i = 0; i < nd; i++) { const dx = x + (R() - 0.5) * r * 1.2, len = r * (1 + R() * 2.4), w = r * (0.16 + R() * 0.14);
+    rr(g, dx - w / 2, y, w, len, w / 2); g.fill(); circ(g, dx, y + len, w * 0.85); }
+  g.fillStyle = 'rgba(255,230,190,0.25)'; ell(g, x - r * 0.3, y - r * 0.3, r * 0.3, r * 0.18, -0.5);
+  g.restore();
+}
+
+// ================= characters =================
+const SKINS = ['#f3d2b8', '#e8b896', '#c98e66', '#8d5a3b', '#5e3a24', '#f6dcc6'];
+const HAIRS = ['#2b1a10', '#6b3e1e', '#c9a34a', '#a0522d', '#1a1a1a', '#8a8a8a'];
+const CAPS = ['#13235b', '#0e4d2e', '#6a0f22', '#1c1c4a', '#7a5a00'];
+const STRIPES = ['#13235b', '#b01228', '#0e6b3a', '#d4a52a'];
+
+function drawCricketer(g, e, x, y, k) {
+  const v = e.v, flap = e.st === 'fly' ? Math.sin(time * 16 + e.ph) : Math.sin(time * 30);
+  g.save(); g.translate(x, y); g.rotate(e.rot); g.scale(k, k);
+  g.lineJoin = 'round'; g.lineCap = 'round';
+  // wings
+  for (const s of [-1, 1]) { g.save(); g.translate(s * 5, -5); g.rotate(s * (-0.5 - flap * 0.5));
+    g.fillStyle = '#fff'; ell(g, s * 8, -2, 9, 4.2, s * -0.3);
+    g.strokeStyle = '#cfd8e0'; g.lineWidth = 0.5; for (let i = 0; i < 3; i++) { g.beginPath(); g.moveTo(s * (4 + i * 3), -1); g.lineTo(s * (6 + i * 3), 2); g.stroke(); }
+    g.restore(); }
+  // legs + pads
+  for (const lx of [-5.5, 0.5]) {
+    g.fillStyle = '#f5f5f0'; g.fillRect(lx, 4, 5, 12);
+    g.fillStyle = '#ffffff'; rr(g, lx - 0.6, 8, 6.2, 9, 1.5); g.fill();
+    g.strokeStyle = '#c8c8c0'; g.lineWidth = 0.4; for (let i = 1; i < 4; i++) { g.beginPath(); g.moveTo(lx - 0.6 + i * 1.55, 8.6); g.lineTo(lx - 0.6 + i * 1.55, 16.4); g.stroke(); }
+    g.fillStyle = '#e8e8e8'; rr(g, lx - 0.5, 16.5, 6, 2.6, 1.2); g.fill(); g.fillStyle = '#444'; g.fillRect(lx - 0.3, 18.4, 5.6, 0.8);
+  }
+  // torso
+  g.fillStyle = '#fbfbf6'; g.beginPath(); g.moveTo(-7, -8); g.lineTo(7, -8); g.lineTo(6.2, 6); g.lineTo(-6.2, 6); g.closePath(); g.fill();
+  g.fillStyle = '#f1e9cc'; g.beginPath(); g.moveTo(-6.4, -6); g.lineTo(-2.6, -6); g.lineTo(0, -1.5); g.lineTo(2.6, -6); g.lineTo(6.4, -6); g.lineTo(6, 5); g.lineTo(-6, 5); g.closePath(); g.fill();
+  g.strokeStyle = v.stripe; g.lineWidth = 0.9; g.beginPath(); g.moveTo(-2.4, -5.6); g.lineTo(0, -1.2); g.lineTo(2.4, -5.6); g.stroke();
+  g.beginPath(); g.moveTo(-6, 4.2); g.lineTo(6, 4.2); g.stroke();
+  // arms
+  const arm = (s, a, bat) => { g.save(); g.translate(s * 6.5, -6); g.rotate(a);
+    g.fillStyle = '#fbfbf6'; rr(g, 0, -1.6, 9 * s, 3.2, 1.5); g.fill();
+    if (s < 0) { g.fillStyle = '#fbfbf6'; g.fillRect(-9, -1.6, 9, 3.2); }
+    g.fillStyle = v.skin; circ(g, 9.6 * s, 0, 1.7);
+    if (bat) { g.fillStyle = '#7a4a22'; g.fillRect(9.6 * s - 0.6, -5, 1.2, 4);
+      g.fillStyle = '#e8cf95'; rr(g, 9.6 * s - 1.6, -15, 3.2, 10.5, 1.2); g.fill();
+      g.strokeStyle = '#b89a5a'; g.lineWidth = 0.3; g.beginPath(); g.moveTo(9.6 * s, -14.5); g.lineTo(9.6 * s, -5.5); g.stroke(); }
+    g.restore(); };
+  arm(-1, Math.PI + 0.6 + flap * 0.7, false);
+  arm(1, -0.6 - flap * 0.7, true);
+  // head
+  g.fillStyle = v.skin; g.fillRect(-1.8, -10.5, 3.6, 3);
+  ell(g, -6, -14, 1.3, 1.8); ell(g, 6, -14, 1.3, 1.8);
+  circ(g, 0, -14.5, 6);
+  if (v.hat !== 1) { g.fillStyle = v.hair; g.beginPath(); g.arc(0, -15, 6.1, Math.PI * 1.05, Math.PI * 1.95); g.fill(); }
+  if (v.beard) { g.fillStyle = v.hair; g.beginPath(); g.moveTo(-5.6, -13); g.quadraticCurveTo(-5, -7.4, 0, -7.4); g.quadraticCurveTo(5, -7.4, 5.6, -13); g.quadraticCurveTo(0, -10.2, -5.6, -13); g.fill(); }
+  // face
+  const scared = e.st !== 'fly' || e.t > 0.55;
+  g.fillStyle = '#fff'; ell(g, -2.2, -15, 1.4, scared ? 1.7 : 1.2); ell(g, 2.2, -15, 1.4, scared ? 1.7 : 1.2);
+  g.fillStyle = '#222'; circ(g, -2.1, -14.8, scared ? 0.5 : 0.7); circ(g, 2.3, -14.8, scared ? 0.5 : 0.7);
+  if (v.shades && !scared) { g.fillStyle = '#111'; rr(g, -4, -16.3, 3.6, 2.4, 0.8); g.fill(); rr(g, 0.4, -16.3, 3.6, 2.4, 0.8); g.fill(); g.fillRect(-0.6, -15.6, 1.2, 0.5); }
+  g.strokeStyle = v.hair; g.lineWidth = 0.6;
+  g.beginPath(); g.moveTo(-3.4, scared ? -18 : -17.2); g.lineTo(-1.2, -17.4); g.stroke();
+  g.beginPath(); g.moveTo(3.4, scared ? -18 : -17.2); g.lineTo(1.2, -17.4); g.stroke();
+  if (v.zinc) { g.fillStyle = '#f4f4ff'; g.fillRect(-0.7, -15, 1.4, 3); g.fillRect(-4.6, -13.2, 2, 0.8); g.fillRect(2.6, -13.2, 2, 0.8); }
+  if (v.tache) { g.fillStyle = v.hair; ell(g, -1.3, -11.5, 1.6, 0.6, 0.2); ell(g, 1.3, -11.5, 1.6, 0.6, -0.2); }
+  g.fillStyle = '#5a1a1a';
+  if (scared) ell(g, 0, -10.4, 1.2, 1.5); else { g.strokeStyle = '#5a1a1a'; g.lineWidth = 0.6; g.beginPath(); g.arc(0, -11.6, 1.8, 0.2 * Math.PI, 0.8 * Math.PI); g.stroke(); }
+  // headgear
+  if (v.hat === 0) { g.fillStyle = v.cap; g.beginPath(); g.arc(0, -16.5, 6.2, Math.PI, 0); g.fill(); ell(g, 0, -16.5, 7.5, 1.4); }
+  else if (v.hat === 1) { g.fillStyle = v.cap; g.beginPath(); g.arc(0, -15.5, 6.8, Math.PI * 0.95, Math.PI * 2.05); g.fill(); g.fillRect(-6.8, -16.5, 13.6, 1.6);
+    g.strokeStyle = '#aab'; g.lineWidth = 0.5; for (const yy of [-13.8, -12.2, -10.6]) { g.beginPath(); g.moveTo(-5, yy); g.lineTo(5, yy); g.stroke(); }
+    g.beginPath(); g.moveTo(-5, -14.6); g.lineTo(-5, -10); g.moveTo(5, -14.6); g.lineTo(5, -10); g.stroke(); }
+  else if (v.hat === 2) { g.fillStyle = '#f7f3e6'; ell(g, 0, -17.6, 10, 2); g.beginPath(); g.arc(0, -18, 5.8, Math.PI, 0); g.fill(); g.fillStyle = v.cap; g.fillRect(-5.8, -18.8, 11.6, 0.9); }
+  else { g.fillStyle = v.cap; g.fillRect(-6, -18.6, 12, 1.6); }
+  // goo
+  if (e.goo) for (const b of e.goo) { g.fillStyle = b.c; circ(g, b.x, b.y, b.r);
+    rr(g, b.x - b.r * 0.25, b.y, b.r * 0.5, b.r * 2.2, b.r * 0.25); g.fill(); }
+  g.restore();
+}
+
+function drawBall(g, e, x, y, k) {
+  g.save(); g.translate(x, y); g.scale(k, k);
+  if (e.st === 'fly') { g.fillStyle = 'rgba(255,255,255,0.18)';
+    const dx = (e.x - e.px) / k, dy = (e.y - e.py) / k;
+    for (let i = 1; i <= 4; i++) circ(g, -dx * i * 1.2, -dy * i * 1.2, 3.4 - i * 0.6); }
+  g.rotate(e.rot);
+  const gr = g.createRadialGradient(-1.2, -1.2, 0.5, 0, 0, 3.6); gr.addColorStop(0, '#ff5a5a'); gr.addColorStop(0.6, '#b3121e'); gr.addColorStop(1, '#5a0410');
+  g.fillStyle = gr; circ(g, 0, 0, 3.5);
+  g.strokeStyle = '#f5e6c8'; g.lineWidth = 0.3;
+  for (const o of [-0.5, 0.5]) { g.beginPath(); g.moveTo(o, -3.4); g.quadraticCurveTo(o * 2, 0, o, 3.4); g.stroke(); }
+  for (let t = -3; t <= 3; t += 0.75) { g.beginPath(); g.moveTo(-1.1, t * 0.95); g.lineTo(-0.4, t * 0.95 - 0.2); g.moveTo(1.1, t * 0.95); g.lineTo(0.4, t * 0.95 - 0.2); g.stroke(); }
+  if (e.goo) { g.fillStyle = GOO[0]; circ(g, 1, -0.5, 1.8); circ(g, -1.5, 1.2, 1); }
+  g.restore();
+}
+
+function drawCrown(g, x, y, s, on) {
+  g.save(); g.translate(x, y); g.scale(s, s);
+  g.fillStyle = on ? '#f2c94c' : 'rgba(255,255,255,0.18)';
+  g.beginPath(); g.moveTo(-5, 3); g.lineTo(-5, -2); g.lineTo(-2.5, 0.5); g.lineTo(0, -3.5); g.lineTo(2.5, 0.5); g.lineTo(5, -2); g.lineTo(5, 3); g.closePath(); g.fill();
+  if (on) { g.fillStyle = '#c0392b'; circ(g, 0, 1.4, 0.9); }
+  g.restore();
+}
+
+// ================= game state =================
+let state = 'title', time = 0, score = 0, best = 0, lives = 5, level = 1, kills = 0;
+let ammo = 6, reloadT = 0, combo = 0, comboT = 0;
+let ents = [], parts = [], drops = [], texts = [], tracers = [];
+let spawnC = 0, spawnB = 0, shake = 0, flash = 0, flashCol = '255,0,0', qJolt = 0, bubble = null, overT = 0;
+let aim = { x: 0, y: 0, show: false, t: 0 }, touchMode = false, recoil = 0;
+const MAXAMMO = 6;
+try { best = +localStorage.getItem('rgh_best') || 0; } catch (e) {}
+
+const LINES_HIT = ['One is NOT amused!', 'Good heavens!', 'Howzat?!', 'Disgraceful!', 'Fetch the napkins!', 'Bad form, chaps!', 'My good dress!', 'Not on the throne!'];
+
+function newGame() {
+  score = 0; lives = 5; level = 1; kills = 0; ammo = MAXAMMO; reloadT = 0; combo = 0;
+  ents = []; parts = []; drops = []; texts = []; tracers = []; splats = [];
+  spawnC = 0.6; spawnB = 3; bubble = null; state = 'play';
+  buildQueen();
+}
+
+function spawnPoint() {
+  const ax = L.archX, aw = L.archW;
+  return [ax + aw * rand(0.15, 0.85), lerp(L.archTop, L.archBot, rand(0.35, 0.68))];
+}
+function exitPoint() {
+  let tx = rand(-0.35, 1.35) * W, ty = rand(-0.4, 0.25) * H;
+  if (tx > W * 0.05 && tx < W * 0.95) ty = rand(-0.6, -0.3) * H;
+  return [tx, ty];
+}
+function spawnCricketer() {
+  const [sx, sy] = spawnPoint(), [tx, ty] = exitPoint();
+  const hat = (Math.random() * 4) | 0;
+  ents.push({ type: 'c', st: 'fly', t: 0, sx, sy, tx, ty, x: sx, y: sy, px: sx, py: sy, sc: 0.12, rot: 0,
+    dur: Math.max(1.9, rand(4.6, 6.2) / (1 + 0.13 * (level - 1))), wa: rand(4, 12), wf: rand(6, 14), ph: rand(0, 7),
+    v: { skin: pick(SKINS), hair: pick(HAIRS), cap: pick(CAPS), stripe: pick(STRIPES), hat,
+      beard: Math.random() < 0.35, tache: Math.random() < 0.25, zinc: Math.random() < 0.3, shades: Math.random() < 0.2 } });
+}
+function spawnBall() {
+  let sx, sy, tx, ty, dur;
+  const cs = ents.filter(e => e.type === 'c' && e.st === 'fly' && e.t < 0.55);
+  if (cs.length && Math.random() < 0.6) { // shadow a cricketer so the ball crosses in front of him
+    const c = pick(cs); sx = c.sx + rand(-1, 1) * U * 2; sy = c.sy + rand(-1, 1) * U * 2;
+    tx = c.tx + rand(-0.1, 0.1) * W; ty = c.ty + rand(-0.05, 0.1) * H; dur = c.dur * (1 - c.t) * rand(0.55, 0.8);
+  } else { [sx, sy] = spawnPoint(); [tx, ty] = exitPoint(); dur = rand(1.7, 2.6) / (1 + 0.08 * (level - 1)); }
+  ents.push({ type: 'b', st: 'fly', t: 0, sx, sy, tx, ty, x: sx, y: sy, px: sx, py: sy, sc: 0.12, rot: 0, spin: rand(-14, 14),
+    dur: Math.max(1.1, dur), wa: rand(0, 3), wf: rand(4, 8), ph: rand(0, 7) });
+}
+
+const entK = e => e.sc * U * 0.9;
+
+function loseLife(msg, x, y) {
+  lives--; flash = 0.35; flashCol = '255,0,0'; shake = 0.3; combo = 0;
+  addText(msg, x, y, '#ff5050', 5);
+  if (lives <= 0) { state = 'over'; overT = 0; sfx.over();
+    if (score > best) { best = score; try { localStorage.setItem('rgh_best', best); } catch (e) {} } }
+}
+function addText(s, x, y, c, size = 4) { texts.push({ s, x: clamp(x, W * 0.15, W * 0.85), y: clamp(y, H * 0.12, H * 0.9), c, t: 0, life: 1.2, size }); }
+
+function cannonTip() { return [W - 9 * U, H - 6 * U]; }
+
+function fire(x, y) {
+  if (reloadT > 0 || ammo <= 0) { sfx.empty(); return; }
+  ammo--; recoil = 1; sfx.shoot();
+  const [cx, cy] = cannonTip(); tracers.push({ x0: cx, y0: cy, x, y, t: 0 });
+  let hit = null, hs = -1;
+  for (const e of ents) {
+    if (e.st !== 'fly') continue;
+    const k = entK(e);
+    const d = e.type === 'c' ? Math.hypot(x - e.x, y - (e.y - 4 * k)) / (14 * k) : Math.hypot(x - e.x, y - e.y) / Math.max(4.8 * k, 2.2 * U);
+    if (d < 1 && e.sc > hs) { hit = e; hs = e.sc; }
+  }
+  if (!hit) {
+    combo = 0;
+    for (let i = 0; i < 8; i++) parts.push({ x, y, vx: rand(-1, 1) * 15 * U, vy: rand(-1.2, 0.2) * 15 * U, r: rand(0.4, 1) * U, c: pick(GOO), t: 0, life: rand(0.4, 0.8) });
+  } else if (hit.type === 'b') {
+    hit.st = 'fall'; hit.goo = true; hit.vx = rand(-1, 1) * 60 * U; hit.vy = -30 * U; hit.vr = 20;
+    sfx.tock(); sfx.buzz();
+    loseLife(pick(['NO BALL! Don\'t goo the ball!', 'OUT! You hit the ball!', 'Umpire says NO!']), x, y - 6 * U);
+  } else {
+    gooCricketer(hit, x, y);
+  }
+  if (ammo === 0) reloadT = 0.9;
+}
+
+function gooCricketer(e, x, y) {
+  const k = entK(e);
+  e.st = 'fall'; e.vx = rand(-1, 1) * 20 * U; e.vy = -18 * U; e.vr = rand(-6, 6);
+  e.goo = []; for (let i = 0; i < 9; i++) e.goo.push({ x: rand(-6, 6), y: rand(-19, 12), r: rand(1.2, 2.8), c: pick(GOO) });
+  combo++; comboT = 2; kills++;
+  const pts = Math.round((100 + 150 * (1 - e.sc / 1.62)) * level * (1 + (combo - 1) * 0.5) / 10) * 10;
+  score += pts;
+  addText('+' + pts + (combo > 1 ? '  x' + combo : ''), e.x, e.y - 18 * k, '#ffe27a', 4);
+  sfx.splat(); shake = Math.max(shake, 0.12);
+  for (let i = 0; i < 22; i++) parts.push({ x, y, vx: rand(-1, 1) * 30 * U, vy: rand(-1.4, 0.4) * 30 * U, r: rand(0.5, 1.6) * U, c: pick(GOO), t: 0, life: rand(0.5, 1) });
+  // goo rains down onto the queen and throne
+  const n = 3 + Math.min(combo, 5) * 2;
+  for (let i = 0; i < n; i++) {
+    const p = pick(qPts); if (!p) break;
+    drops.push({ x0: e.x + rand(-1, 1) * 6 * k, y0: e.y, x1: L.qx0 + p[0], y1: L.qy0 + p[1], t: 0, T: rand(0.45, 0.95), h: rand(5, 25) * U, r: rand(0.8, 1.8) * U });
+  }
+  if (kills % 8 === 0) { level++; sfx.level(); addText('LEVEL ' + level + '!', W / 2, H * 0.3, '#8fe3ff', 7); flash = 0.25; flashCol = '120,220,255'; }
+}
+
+// ================= update =================
+function update(dt) {
+  time += dt;
+  shake = Math.max(0, shake - dt); flash = Math.max(0, flash - dt); qJolt = Math.max(0, qJolt - dt); recoil = Math.max(0, recoil - dt * 6);
+  aim.t = Math.max(0, aim.t - dt);
+  if (bubble) { bubble.t -= dt; if (bubble.t <= 0) bubble = null; }
+  if (state === 'over') overT += dt;
+  if (state === 'play') {
+    if (reloadT > 0) { reloadT -= dt; if (reloadT <= 0) { ammo = MAXAMMO; sfx.reload(); } }
+    if (comboT > 0) { comboT -= dt; if (comboT <= 0) combo = 0; }
+    spawnC -= dt;
+    if (spawnC <= 0) {
+      if (ents.filter(e => e.type === 'c' && e.st === 'fly').length < 3 + level) spawnCricketer();
+      spawnC = Math.max(0.5, 2.1 - 0.16 * (level - 1)) * rand(0.7, 1.3);
+    }
+    spawnB -= dt;
+    if (spawnB <= 0) { spawnBall(); spawnB = Math.max(0.6, 3.0 - 0.22 * (level - 1)) * rand(0.6, 1.4); }
+  }
+  const grav = 90 * U;
+  for (const e of ents) {
+    e.px = e.x; e.py = e.y;
+    if (e.st === 'fly') {
+      e.t += dt / e.dur; const p = e.t * e.t;
+      e.sc = 0.12 + 1.5 * p;
+      e.x = lerp(e.sx, e.tx, p) + Math.sin(e.t * e.wf + e.ph) * e.wa * U * e.sc;
+      e.y = lerp(e.sy, e.ty, p) + Math.cos(e.t * e.wf * 0.7 + e.ph) * e.wa * 0.5 * U * e.sc;
+      if (e.type === 'b') e.rot += dt * e.spin; else e.rot = Math.sin(time * 3 + e.ph) * 0.15;
+      if (e.t >= 1) {
+        e.dead = true;
+        if (e.type === 'c' && state === 'play') { sfx.whoosh(); loseLife('ESCAPED!', clamp(e.x, 0, W), clamp(e.y, 0, H)); }
+        else if (e.type === 'b') sfx.whoosh();
+      }
+    } else {
+      e.vy += grav * dt; e.x += e.vx * dt; e.y += e.vy * dt; e.rot += e.vr * dt;
+      if (e.y - 30 * entK(e) > H) e.dead = true;
+    }
+  }
+  ents = ents.filter(e => !e.dead);
+  for (const p of parts) { p.t += dt; p.vy += grav * 0.7 * dt; p.x += p.vx * dt; p.y += p.vy * dt; }
+  parts = parts.filter(p => p.t < p.life);
+  for (const d of drops) {
+    d.t += dt;
+    if (d.t >= d.T && !d.done) {
+      d.done = true;
+      const s = { x: (d.x1 - L.qx0) / L.qw, y: (d.y1 - L.qy0) / L.qh, r: rand(0.018, 0.045), seed: (Math.random() * 1e9) | 0 };
+      splats.push(s); paintSplat(s); sfx.plop(); qJolt = 0.35;
+      for (let i = 0; i < 5; i++) parts.push({ x: d.x1, y: d.y1, vx: rand(-1, 1) * 10 * U, vy: rand(-1, 0) * 12 * U, r: rand(0.3, 0.7) * U, c: pick(GOO), t: 0, life: 0.4 });
+      if (!bubble && Math.random() < 0.25) bubble = { s: pick(LINES_HIT), t: 1.8 };
+    }
+  }
+  drops = drops.filter(d => !d.done);
+  for (const t of texts) { t.t += dt; t.y -= 8 * U * dt; }
+  texts = texts.filter(t => t.t < t.life);
+  for (const t of tracers) t.t += dt;
+  tracers = tracers.filter(t => t.t < 0.14);
+}
+
+// ================= render =================
+function render() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.save();
+  if (shake > 0) ctx.translate(rand(-1, 1) * shake * 4 * U, rand(-1, 1) * shake * 4 * U);
+  ctx.drawImage(bg, 0, 0, W, H);
+  const sorted = ents.slice().sort((a, b) => a.sc - b.sc);
+  const drawE = e => e.type === 'c' ? drawCricketer(ctx, e, e.x, e.y, entK(e)) : drawBall(ctx, e, e.x, e.y, entK(e));
+  for (const e of sorted) if (e.sc < 0.55 && e.st === 'fly') drawE(e);
+  // queen
+  const jx = qJolt > 0 ? Math.sin(time * 70) * qJolt * 1.5 * U : 0;
+  ctx.drawImage(qc, L.qx0 + jx, L.qy0, L.qw, L.qh);
+  for (const e of sorted) if (!(e.sc < 0.55 && e.st === 'fly')) drawE(e);
+  // goo drops
+  for (const d of drops) { const u = clamp(d.t / d.T, 0, 1), x = lerp(d.x0, d.x1, u), y = lerp(d.y0, d.y1, u) - d.h * 4 * u * (1 - u);
+    ctx.fillStyle = GOO[1]; circ(ctx, x, y, d.r); ctx.fillStyle = 'rgba(255,220,180,0.3)'; circ(ctx, x - d.r * 0.3, y - d.r * 0.3, d.r * 0.35); }
+  for (const p of parts) { ctx.globalAlpha = 1 - p.t / p.life; ctx.fillStyle = p.c; circ(ctx, p.x, p.y, p.r); }
+  ctx.globalAlpha = 1;
+  // tracers
+  for (const t of tracers) { const u = t.t / 0.14, x = lerp(t.x0, t.x, u), y = lerp(t.y0, t.y, u);
+    ctx.strokeStyle = 'rgba(90,58,26,0.6)'; ctx.lineWidth = 1.6 * U; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(lerp(t.x0, t.x, Math.max(0, u - 0.3)), lerp(t.y0, t.y, Math.max(0, u - 0.3))); ctx.lineTo(x, y); ctx.stroke();
+    ctx.fillStyle = GOO[0]; circ(ctx, x, y, 1.6 * U); }
+  if (state === 'play') drawCannon();
+  ctx.restore();
+  if (flash > 0) { ctx.fillStyle = `rgba(${flashCol},${flash * 0.8})`; ctx.fillRect(0, 0, W, H); }
+  if (bubble) drawBubble();
+  for (const t of texts) { const a = 1 - t.t / t.life; ctx.globalAlpha = a; ctx.font = FONT(clamp(t.size * U, 14, 70)); ctx.textAlign = 'center';
+    ctx.lineWidth = Math.max(3, U * 0.8); ctx.strokeStyle = '#000'; ctx.strokeText(t.s, t.x, t.y); ctx.fillStyle = t.c; ctx.fillText(t.s, t.x, t.y); }
+  ctx.globalAlpha = 1;
+  if (state === 'play') drawHUD();
+  if (state === 'title') drawTitle();
+  if (state === 'over') drawOver();
+  drawMute();
+  if (state === 'play' && (!touchMode || aim.t > 0)) drawCrosshair();
+}
+
+function drawCannon() {
+  const [cx, cy] = cannonTip(), a = Math.atan2(aim.y - cy, aim.x - cx), r = recoil * 2 * U;
+  ctx.save(); ctx.translate(cx + 3 * U, cy + 4 * U); ctx.rotate(a);
+  ctx.translate(-r, 0);
+  ctx.fillStyle = '#7a5410'; rr(ctx, -4 * U, -2.2 * U, 13 * U, 4.4 * U, 2 * U); ctx.fill();
+  ctx.fillStyle = '#e2b236'; rr(ctx, -3 * U, -1.6 * U, 11 * U, 3.2 * U, 1.4 * U); ctx.fill();
+  ctx.fillStyle = '#e2b236'; rr(ctx, 7.5 * U, -2.6 * U, 2.5 * U, 5.2 * U, U); ctx.fill();
+  ctx.fillStyle = GOO[0]; circ(ctx, 10 * U, 0, 1.4 * U);
+  ctx.restore();
+  // goo tank
+  ctx.fillStyle = 'rgba(255,255,255,0.25)'; rr(ctx, cx + 3 * U, cy - 1 * U, 6 * U, 7 * U, 1.5 * U); ctx.fill();
+  const f = reloadT > 0 ? 1 - reloadT / 0.9 : ammo / MAXAMMO;
+  ctx.fillStyle = GOO[1]; rr(ctx, cx + 3.5 * U, cy - 0.5 * U + 6 * U * (1 - f), 5 * U, 6 * U * f, U); ctx.fill();
+}
+
+function drawBubble() {
+  const q = L.qh / 100, hx = L.qx0 + L.qw / 2 + 10 * q, hy = L.qy0 + 18 * q;
+  ctx.font = FONT(clamp(3 * U, 13, 30)); const tw = ctx.measureText(bubble.s).width, pad = 1.5 * U;
+  let bx = hx + 4 * q, by = hy - 14 * q - 5 * U;
+  bx = Math.min(bx, W - tw - pad * 2 - U);
+  ctx.fillStyle = '#fff'; rr(ctx, bx, by, tw + pad * 2, 3.4 * U + pad, 1.5 * U); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(bx + 2 * U, by + 3.4 * U + pad - 1); ctx.lineTo(hx, hy - 4 * q); ctx.lineTo(bx + 6 * U, by + 3.4 * U + pad - 1); ctx.fill();
+  ctx.fillStyle = '#5a0712'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(bubble.s, bx + pad, by + (3.4 * U + pad) / 2);
+  ctx.textBaseline = 'alphabetic';
+}
+
+function txt(s, x, y, size, col, align = 'center') {
+  ctx.font = FONT(size); ctx.textAlign = align; ctx.lineWidth = Math.max(3, size * 0.15); ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+  ctx.strokeText(s, x, y); ctx.fillStyle = col; ctx.fillText(s, x, y);
+}
+
+function drawHUD() {
+  const fs = clamp(4.2 * U, 16, 42);
+  txt(String(score), 2.5 * U, 2.5 * U + fs, fs, '#ffe27a', 'left');
+  txt('LEVEL ' + level + (best ? '   BEST ' + best : ''), 2.5 * U, 2.5 * U + fs * 1.75, fs * 0.5, '#fff', 'left');
+  ctx.fillStyle = 'rgba(0,0,0,0.45)'; rr(ctx, W - 26.5 * U, 1.8 * U, 25.5 * U, 6.4 * U, 3 * U); ctx.fill();
+  for (let i = 0; i < 5; i++) drawCrown(ctx, W - (3.5 + i * 5) * U, 5 * U, U * 0.8, i < lives);
+  // ammo
+  for (let i = 0; i < MAXAMMO; i++) { ctx.fillStyle = i < ammo ? GOO[1] : 'rgba(255,255,255,0.2)'; circ(ctx, 4 * U + i * 3.6 * U, H - 4 * U, 1.3 * U); }
+  if (reloadT > 0) txt('RELOADING GOO...', 2.5 * U, H - 7.5 * U, clamp(2.6 * U, 12, 26), '#ffd27a', 'left');
+}
+
+function muteBtn() { return [W - 5 * U, 12 * U, 3.2 * U]; }
+function drawMute() {
+  const [x, y, r] = muteBtn();
+  ctx.fillStyle = 'rgba(0,0,0,0.35)'; circ(ctx, x, y, r);
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.moveTo(x - r * 0.5, y - r * 0.2); ctx.lineTo(x - r * 0.2, y - r * 0.2); ctx.lineTo(x + r * 0.15, y - r * 0.5);
+  ctx.lineTo(x + r * 0.15, y + r * 0.5); ctx.lineTo(x - r * 0.2, y + r * 0.2); ctx.lineTo(x - r * 0.5, y + r * 0.2); ctx.fill();
+  ctx.strokeStyle = muted ? '#ff5050' : '#fff'; ctx.lineWidth = Math.max(1.5, r * 0.12); ctx.beginPath();
+  if (muted) { ctx.moveTo(x + r * 0.3, y - r * 0.3); ctx.lineTo(x + r * 0.65, y + r * 0.3); ctx.moveTo(x + r * 0.65, y - r * 0.3); ctx.lineTo(x + r * 0.3, y + r * 0.3); }
+  else { ctx.arc(x + r * 0.15, y, r * 0.45, -0.8, 0.8); }
+  ctx.stroke();
+}
+
+function drawCrosshair() {
+  const { x, y } = aim, r = 3.2 * U;
+  ctx.strokeStyle = '#ffe27a'; ctx.lineWidth = Math.max(2, 0.45 * U);
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x - r * 1.5, y); ctx.lineTo(x - r * 0.5, y); ctx.moveTo(x + r * 0.5, y); ctx.lineTo(x + r * 1.5, y);
+  ctx.moveTo(x, y - r * 1.5); ctx.lineTo(x, y - r * 0.5); ctx.moveTo(x, y + r * 0.5); ctx.lineTo(x, y + r * 1.5); ctx.stroke();
+  ctx.fillStyle = '#ffe27a'; circ(ctx, x, y, Math.max(1.5, 0.35 * U));
+}
+
+function panel() { ctx.fillStyle = 'rgba(20,4,8,0.72)'; ctx.fillRect(0, 0, W, H); }
+function drawTitle() {
+  panel();
+  const big = clamp(8.5 * U, 30, 96), cx = W / 2;
+  txt('ROYAL GOO HUNT', cx, H * 0.17, big, '#f2c94c');
+  txt('Defend the throne... with goo.', cx, H * 0.17 + big * 0.7, big * 0.32, '#fff');
+  const fs = clamp(3.4 * U, 14, 30), y0 = H * 0.36, gap = fs * 2.6, ix = cx - Math.min(W * 0.36, fs * 12);
+  drawCricketer(ctx, { v: { skin: SKINS[1], hair: HAIRS[1], cap: CAPS[0], stripe: STRIPES[0], hat: 0, beard: true, zinc: true }, st: 'fly', t: 0.2, ph: 0, rot: 0 }, ix, y0 + fs * 0.4, fs * 0.075);
+  txt('Goo the flying cricketers', ix + fs * 1.8, y0 + fs * 0.35, fs, '#ffe27a', 'left');
+  drawBall(ctx, { st: 'x', rot: time * 3 }, ix, y0 + gap - fs * 0.3, fs * 0.2);
+  txt("DON'T goo the cricket balls!", ix + fs * 1.8, y0 + gap, fs, '#ff7070', 'left');
+  drawCrown(ctx, ix, y0 + gap * 2 - fs * 0.35, fs * 0.13, true);
+  txt('Escapees & ball hits cost a crown', ix + fs * 1.8, y0 + gap * 2, fs, '#fff', 'left');
+  txt('Tap / click to shoot  -  goo reloads itself', cx, y0 + gap * 3.1, fs * 0.75, '#ddd');
+  if (best) txt('Best: ' + best, cx, y0 + gap * 3.9, fs * 0.8, '#f2c94c');
+  ctx.globalAlpha = 0.6 + 0.4 * Math.sin(time * 5);
+  txt(touchMode ? 'TAP TO START' : 'CLICK TO START', cx, H * 0.9, clamp(5 * U, 20, 54), '#fff');
+  ctx.globalAlpha = 1;
+}
+function drawOver() {
+  panel();
+  const big = clamp(9 * U, 30, 100), cx = W / 2;
+  txt('GAME OVER', cx, H * 0.3, big, '#ff6060');
+  txt('One is NOT amused.', cx, H * 0.3 + big * 0.75, big * 0.38, '#fff');
+  txt('Score: ' + score, cx, H * 0.52, big * 0.55, '#ffe27a');
+  txt('Best: ' + best + '   Level: ' + level, cx, H * 0.52 + big * 0.6, big * 0.33, '#f2c94c');
+  if (overT > 1) { ctx.globalAlpha = 0.6 + 0.4 * Math.sin(time * 5); txt(touchMode ? 'TAP TO PLAY AGAIN' : 'CLICK TO PLAY AGAIN', cx, H * 0.85, clamp(4.5 * U, 18, 48), '#fff'); ctx.globalAlpha = 1; }
+}
+
+// ================= input =================
+function onDown(ev) {
+  ev.preventDefault();
+  touchMode = ev.pointerType === 'touch' || ev.pointerType === 'pen';
+  const x = ev.clientX, y = ev.clientY;
+  aim.x = x; aim.y = y; aim.t = 0.4;
+  audioInit(); musicStart();
+  const [mx, my, mr] = muteBtn();
+  if (Math.hypot(x - mx, y - my) < mr * 1.3) { muted = !muted; return; }
+  if (state === 'title') { newGame(); if (touchMode) tryFullscreen(); return; }
+  if (state === 'over') { if (overT > 1) newGame(); return; }
+  fire(x, y);
+}
+function tryFullscreen() {
+  const d = document.documentElement, f = d.requestFullscreen || d.webkitRequestFullscreen;
+  if (f && !document.fullscreenElement) { try { const p = f.call(d); if (p && p.catch) p.catch(() => {}); } catch (e) {} }
+}
+cv.addEventListener('pointerdown', onDown, { passive: false });
+cv.addEventListener('pointermove', ev => { if (ev.pointerType === 'mouse') { touchMode = false; aim.x = ev.clientX; aim.y = ev.clientY; } });
+cv.addEventListener('contextmenu', e => e.preventDefault());
+document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+addEventListener('keydown', e => { if (e.key === 'm' || e.key === 'M') muted = !muted;
+  if ((e.key === 'r' || e.key === 'R') && state === 'play' && ammo < MAXAMMO && reloadT <= 0) reloadT = 0.9; });
+let rT; addEventListener('resize', () => { clearTimeout(rT); rT = setTimeout(layout, 120); });
+
+// ================= loop =================
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  update(dt); render(); musicTick();
+  requestAnimationFrame(frame);
+}
+layout(); aim.x = W / 2; aim.y = H / 2;
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
